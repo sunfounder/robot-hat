@@ -15,15 +15,31 @@ class Ultrasonic():
     Args:
         trig (Pin): Trigger pin object.
         echo (Pin): Echo pin object.
-        timeout (float, optional): Timeout duration in seconds. Default is 0.02.
+        timeout (float, optional): Maximum time to wait for an echo, in seconds.
+            Default is 0.03 (covers the full ~4 m range of an HC-SR04).
 
     Raises:
         TypeError: If trig or echo is not a Pin object.
+
+    Readings:
+        ``read()`` returns the distance in centimetres, or ``NO_ECHO`` (-1)
+        when no echo came back (nothing in range). ``read_raw()`` also
+        returns ``NO_ECHO`` (-1) for "no echo", and ``ERROR`` (-2) for a real
+        error: the echo line is stuck high before the trigger, or the pulse
+        is too short to be a real measurement.
     """
     SOUND_SPEED = 343.3 # ms
     """Sound speed in meters per second."""
+    NO_ECHO = -1
+    """Return value: no echo came back (out of range)."""
+    ERROR = -2
+    """Return value: invalid echo (line stuck high, or pulse too short)."""
+    ECHO_IDLE_TIMEOUT = 0.3
+    """Seconds to wait for a previous echo to end before triggering again."""
+    MIN_PULSE = 0.0001
+    """Shortest echo pulse (seconds) accepted as a real measurement (~1.7 cm)."""
 
-    def __init__(self, trig, echo, timeout=0.02):
+    def __init__(self, trig, echo, timeout=0.03):
         """
         Initialize Ultrasonic sensor module.
 
@@ -31,7 +47,7 @@ class Ultrasonic():
         :type trig: fusion_hat.Pin
         :param echo: Echo pin object.
         :type echo: fusion_hat.Pin
-        :param timeout: Timeout duration in seconds. Default is 0.02.
+        :param timeout: Maximum time to wait for an echo, in seconds. Default is 0.03.
         :type timeout: float
         """
         if not isinstance(trig, Pin):
@@ -49,38 +65,50 @@ class Ultrasonic():
         self.thread_read_interval = 0.02
         self.thread = None
         self.thread_started = False
-        self.thread_value = -1
+        self.thread_value = self.NO_ECHO
 
     def read_raw(self):
         """
         Read raw distance value from ultrasonic sensor.
 
+        The echo line is given time to return to idle (low) before a new
+        trigger, so the tail of a previous, unanswered ping cannot leak into
+        this reading.
+
         Returns:
-            float: Distance in centimeters. Returns -1 if timeout occurs,
-                -2 if pulse start or end is 0, or any other error.
+            float: Distance in centimeters. Returns ``NO_ECHO`` (-1) if no
+                echo came back within ``timeout`` (nothing in range), or
+                ``ERROR`` (-2) if the echo line is stuck high before the
+                trigger or the pulse is too short to measure.
         """
+        # A ping without a reply can leave echo high for a while (~38 ms).
+        # Wait for the line to go idle before starting the next measurement.
+        idle_deadline = time.monotonic() + self.ECHO_IDLE_TIMEOUT
+        while self.echo.value() == 1:
+            if time.monotonic() > idle_deadline:
+                return self.ERROR
+            time.sleep(0.0001)
+
         self.trig.off()
         time.sleep(0.001)
         self.trig.on()
         time.sleep(0.00001)
         self.trig.off()
 
-        pulse_end = 0
-        pulse_start = 0
-        timeout_start = time.time()
-
+        timeout_start = time.monotonic()
         while self.echo.value() == 0:
-            pulse_start = time.time()
-            if pulse_start - timeout_start > self.timeout:
-                return -1
+            if time.monotonic() - timeout_start > self.timeout:
+                return self.NO_ECHO
+        pulse_start = time.monotonic()
+
         while self.echo.value() == 1:
-            pulse_end = time.time()
-            if pulse_end - timeout_start > self.timeout:
-                return -1
-        if pulse_start == 0 or pulse_end == 0:
-            return -2
+            if time.monotonic() - timeout_start > self.timeout:
+                return self.NO_ECHO
+        pulse_end = time.monotonic()
 
         during = pulse_end - pulse_start
+        if during < self.MIN_PULSE:
+            return self.ERROR
         cm = round(during * self.SOUND_SPEED / 2 * 100, 2)
         return cm
 
@@ -92,13 +120,14 @@ class Ultrasonic():
             times (int, optional): Number of retry attempts. Default is 10.
 
         Returns:
-            float: Distance in centimeters. Returns -1 if all attempts fail.
+            float: Distance in centimeters. Returns NO_ECHO (-1) if no valid
+                reading was obtained in any of the attempts.
         """
         for _ in range(times):
             value = self.read_raw()
             if value > 0:
                 return value
-        return -1
+        return self.NO_ECHO
 
     def read(self):
         """
