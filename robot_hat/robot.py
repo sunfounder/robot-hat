@@ -246,7 +246,7 @@ class Robot(_Basic_class):
 
     def calibration(self):
         """Move all servos to home position"""
-        self.servo_positions = self.calibrate_position
+        self.servo_positions = self.calibrate_position.copy()
         self.servo_write_all(self.servo_positions)
 
     def reset(self, list=None):
@@ -255,7 +255,7 @@ class Robot(_Basic_class):
             self.servo_positions = self.new_list(0)
             self.servo_write_all(self.servo_positions)
         else:
-            self.servo_positions = list
+            self.servo_positions = list.copy()
             self.servo_write_all(self.servo_positions)
 
     def soft_reset(self):
